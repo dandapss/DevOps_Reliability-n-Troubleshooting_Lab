@@ -1,0 +1,469 @@
+# Created by. Seob
+# Created 9th of November 2026.
+# Last update 25th of November 2026.
+
+name: Event Intelligence Platform CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - 'src/**'
+      - 'kubernetes/**'
+      - 'terraform/**'
+      - 'ansible/**'
+      - '.github/workflows/**'
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'kubernetes/**'
+      - 'terraform/**'
+      - 'ansible/**'
+      - '.github/workflows/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  id-token: write
+
+concurrency:
+  group: main
+  cancel-in-progress: false
+
+jobs:
+
+#--------------------#
+# Change Check Start #
+#--------------------#
+
+  changes:
+    runs-on: ubuntu-latest
+
+    outputs:
+      terraform_backend: ${{ steps.filter.outputs.terraform_backend }}
+      terraform_infra: ${{ steps.filter.outputs.terraform_infra }}
+      ansible: ${{ steps.filter.outputs.ansible }}
+      kubernetes: ${{ steps.filter.outputs.kubernetes }}
+      images: ${{ steps.targets.outputs.images }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        name: Check the modified One
+        id: filter
+        with:
+          list-files: json
+          filters: |
+            terraform_backend:
+              - 'terraform/backend/**'
+
+            terraform_infra:
+              - 'terraform/infra/**'
+
+            ansible:
+              - 'ansible/**'
+
+            kubernetes:
+              - 'kubernetes/**'
+
+            images:
+              - 'src/*/**'
+
+      - name: Create changed image list
+        id: targets
+        env:
+          CHANGED_FILES: ${{ steps.filter.outputs.images_files }}
+        run: |
+          images=$(jq -c 'map(split("/")[1]) | unique' <<< "$CHANGED_FILES")
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  debug:
+    needs: changes
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - run: |
+          echo "terraform_backend=${{ needs.changes.outputs.terraform_backend }}"
+          echo "terraform_infra=${{ needs.changes.outputs.terraform_infra }}"
+          echo "ansible=${{ needs.changes.outputs.ansible }}"
+          echo "kubernetes=${{ needs.changes.outputs.kubernetes }}"
+          echo "images=${{ needs.changes.outputs.images }}"
+
+      - name: Debug Git
+        run: |
+          echo "EVENT=${{ github.event_name }}"
+          echo "REF=${{ github.ref }}"
+          git branch -a
+          git log --oneline -5
+
+#------------------#
+# Change Check End #
+#------------------#
+
+
+#----------------#
+# Validate Start #
+#----------------#
+
+  terraform-validate:
+    needs: changes
+    if: |
+      needs.changes.outputs.terraform_backend == 'true' ||
+      needs.changes.outputs.terraform_infra == 'true'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - run: terraform fmt -check -recursive terraform
+        name: Terraform format check
+
+      - name: validate backend
+        if: needs.changes.outputs.terraform_backend == 'true'
+        run: |
+          terraform -chdir=terraform/backend init -backend=false -input=false
+          terraform -chdir=terraform/backend validate
+
+      - name: validate infra
+        if: needs.changes.outputs.terraform_infra == 'true'
+        run: |
+          terraform -chdir=terraform/infra init -backend=false -input=false
+          terraform -chdir=terraform/infra validate
+
+  ansible-validate:
+    needs: changes
+    if: needs.changes.outputs.ansible == 'true'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ansible
+        run: pip install ansible ansible-lint
+
+      - name: Ansible Lint
+        run: ansible-lint ansible/site.yaml
+
+  kubernetes-validate:
+    needs: changes
+    if: needs.changes.outputs.kubernetes == 'true'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Add Helm repositories
+        run: |
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo add grafana https://grafana.github.io/helm-charts
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo update
+
+      - name: Download Helm dependencies
+        run: |
+          helm dependency build kubernetes/postgresql
+          helm dependency build kubernetes/grafana
+          helm dependency build kubernetes/prometheus
+
+      - name: Helm Lint test
+        run: |
+          helm lint kubernetes/postgresql
+          helm lint kubernetes/grafana
+          helm lint kubernetes/prometheus
+
+      - name: Helm template test
+        run: |
+          helm template kubernetes/postgresql > /dev/null
+          helm template kubernetes/grafana > /dev/null
+          helm template kubernetes/prometheus > /dev/null
+
+      - run: pip install yamllint
+        name: Install Yamllint
+
+      - run: yamllint .
+        name: Test yamllint
+
+      - name: Kustomize build test
+        run: |
+          kustomize build kubernetes > /dev/null
+          kustomize build kubernetes/apps/news-collector > /dev/null
+          kustomize build kubernetes/apps/stock-collector > /dev/null
+
+  image-validate:
+    needs: changes
+    if: needs.changes.outputs.images != '[]'
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images )}}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python files
+        working-directory: src/${{ matrix.image }}
+        run: python -m compileall -q .
+
+#--------------#
+# Validate End #
+#--------------#
+
+
+#---------------------#
+# Security Scan Start #
+#---------------------#
+
+  security-scan:
+    needs:
+      - changes
+      - terraform-validate
+      - ansible-validate
+      - kubernetes-validate
+      - image-validate
+
+#      github.ref == 'refs/heads/main' &&
+    if: |
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy IaC & Config Security Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'config'
+          scan-ref: '.'
+          exit-code: '1'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+
+#-------------------#
+# Security Scan End #
+#-------------------#
+
+
+ # if called ---------#
+ # Terraform CD Start #
+ #--------------------#
+
+  terraform-backend-cd:
+    needs:
+      - changes
+      - terraform-validate
+      - security-scan
+
+    if: |
+      github.ref == 'refs/heads/main' &&
+      needs.security-scan.result == 'success' &&
+      needs.changes.outputs.terraform_backend == 'true' &&
+      (
+        needs.terraform-validate.result == 'success' ||
+        needs.terraform-validate.result == 'skipped'
+      )
+
+    uses: ./.github/workflows/terraform_backend_cd.yaml
+
+  terraform-infra-cd:
+    needs:
+      - changes
+      - terraform-validate
+      - terraform-backend-cd
+      - ansible-validate
+      - kubernetes-validate
+      - security-scan
+
+    if: |
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      needs.security-scan.result == 'success' &&
+      needs.changes.outputs.terraform_infra == 'true' &&
+      (
+        needs.terraform-validate.result == 'success' ||
+        needs.terraform-validate.result == 'skipped'
+      ) &&
+      (
+        needs.ansible-validate.result == 'success' ||
+        needs.ansible-validate.result == 'skipped'
+      ) &&
+      (
+        needs.kubernetes-validate.result == 'success' ||
+        needs.kubernetes-validate.result == 'skipped'
+      ) &&
+      (
+        needs.terraform-backend-cd.result == 'success' ||
+        needs.terraform-backend-cd.result == 'skipped'
+      )
+
+    uses: ./.github/workflows/terraform_infra_cd.yaml
+
+ #------------------#
+ # Terraform CD End #
+ #------------------#
+
+
+ # if called -------#
+ # Ansible CD Start #
+ #------------------#
+
+  ansible-cd:
+    needs:
+      - changes
+      - terraform-validate
+      - ansible-validate
+      - security-scan
+
+    if: |
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      needs.security-scan.result == 'success' &&
+      needs.changes.outputs.terraform_backend == 'false' &&
+      needs.changes.outputs.terraform_infra == 'false' &&
+      needs.changes.outputs.ansible == 'true' &&
+      (
+        needs.terraform-validate.result == 'success' ||
+        needs.terraform-validate.result == 'skipped'
+      ) &&
+      needs.ansible-validate.result == 'success'
+
+    uses: ./.github/workflows/ansible_cd.yaml
+
+ #----------------#
+ # Ansible CD End #
+ #----------------#
+
+
+ # if called ---------#
+ # Docker Build Start #
+ #--------------------#
+
+  image-build:
+    needs:
+      - changes
+      - image-validate
+      - security-scan
+
+    if: |
+      github.ref == 'refs/heads/main' &&
+      needs.security-scan.result == 'success' &&
+      needs.changes.outputs.images != '[]' &&
+      needs.image-validate.result == 'success'
+
+    permissions:
+      packages: write
+      contents: read
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+
+    env:
+      IMAGE_NAME: ${{ matrix.image }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          docker build \
+          -t "ghcr.io/dandapss/eip/${IMAGE_NAME}:${GITHUB_SHA}" \
+          -t "ghcr.io/dandapss/eip/${IMAGE_NAME}:latest" "src/${IMAGE_NAME}"
+
+      - name: Login GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push Images
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker push ghcr.io/dandapss/eip/${IMAGE_NAME}:${GITHUB_SHA}
+          docker push ghcr.io/dandapss/eip/${IMAGE_NAME}:latest
+
+ #------------------#
+ # Docker Build End #
+ #------------------#
+
+
+ # if called ---------#
+ # Updating Tag Start #
+ #--------------------#
+
+  update-image-tag:
+    needs:
+      - changes
+      - image-build
+
+    if: |
+      github.ref == 'refs/heads/main' &&
+      needs.image-build.result == 'success'
+
+    permissions:
+      contents: write
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update image tag
+        run: |
+          for image in $(echo '${{ needs.changes.outputs.images }}' | jq -r '.[]'); do
+            sed -i \
+              "s/^    newTag:.*/    newTag: ${GITHUB_SHA}/" \
+              kubernetes/apps/${image}/kustomization.yaml
+          done
+
+      - name: Commit and Push image tags
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add kubernetes/apps
+
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          git commit -m "Update image tags to ${GITHUB_SHA} [skip ci]"
+          git push origin HEAD:main
+
+ #------------------#
+ # Updating Tag End #
+ #------------------#

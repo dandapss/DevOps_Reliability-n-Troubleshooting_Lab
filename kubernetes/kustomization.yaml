@@ -1,0 +1,13 @@
+# Created by. Seob
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - argocd/root-app.yaml
+  - prometheus/application.yaml
+  - grafana/application.yaml
+  - apps/stock-collector/application.yaml
+  - apps/news-collector/application.yaml
+  - postgresql/application.yaml
+  - ebs-csi/application.yaml

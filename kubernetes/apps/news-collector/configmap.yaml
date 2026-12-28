@@ -1,0 +1,11 @@
+# Created by. Seob
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: news-collector-config
+data:
+  DB_HOST: "postgresql"
+  DB_PORT: "5432"
+  DB_NAME: "event_intelligence"
+  SYMBOLS: "MSFT,NVDA,TSM"

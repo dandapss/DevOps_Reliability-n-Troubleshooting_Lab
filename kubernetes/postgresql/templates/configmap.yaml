@@ -1,0 +1,10 @@
+# Created by. Seob
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-schema
+
+data:
+  schema.sql: |-
+{{ .Files.Get "schema.sql" | nindent 4 }}

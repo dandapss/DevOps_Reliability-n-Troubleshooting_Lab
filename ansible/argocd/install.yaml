@@ -1,0 +1,104 @@
+#Created by. Seob
+
+- name: Install ArgoCD
+  hosts: k3s
+  become: true
+
+  tasks:
+    - name: Add ArgoCD Helm Repo
+      kubernetes.core.helm_repository:
+        name: argo
+        repo_url: https://argoproj.github.io/argo-helm
+
+    - name: Copy ArgoCD Helm values to EC2
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/values.yaml"
+        dest: /tmp/argocd-values.yaml
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Inspect pending Helm releases
+      ansible.builtin.command:
+        argv:
+          - helm
+          - list
+          - --all-namespaces
+          - --pending
+          - --output
+          - json
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      register: pending_helm
+      changed_when: false
+
+    - name: Uninstall pending Helm releases
+      ansible.builtin.command:
+        argv:
+          - helm
+          - uninstall
+          - "{{ item.name }}"
+          - --namespace
+          - "{{ item.namespace }}"
+          - --wait
+          - --timeout
+          - 5m
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      loop: "{{ pending_helm.stdout | from_json }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.namespace }})"
+      changed_when: true
+
+    - name: Verify pending Helm releases are cleared
+      ansible.builtin.command:
+        argv:
+          - helm
+          - list
+          - --all-namespaces
+          - --pending
+          - --uninstalling
+          - --output
+          - json
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      register: pending_helm_after
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: (pending_helm_after.stdout | from_json | length) == 0
+
+    - name: Install or upgrade ArgoCD
+      kubernetes.core.helm:
+        name: argocd
+        chart_ref: argo/argo-cd
+        release_namespace: argocd
+        create_namespace: true
+        kubeconfig: /etc/rancher/k3s/k3s.yaml
+        values_files:
+          - /tmp/argocd-values.yaml
+        update_repo_cache: true
+        state: present
+
+    - name: Wait for ArgoCD Server
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - get
+          - deployment
+          - argocd-server
+          - --namespace
+          - argocd
+          - -o
+          - jsonpath={.status.readyReplicas}
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      register: argocd_status
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: (argocd_status.stdout | int) >= 1
+
+    - name: Show ArgoCD Status
+      ansible.builtin.debug:
+        var: argocd_status.stdout

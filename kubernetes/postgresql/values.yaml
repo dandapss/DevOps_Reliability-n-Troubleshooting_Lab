@@ -1,0 +1,31 @@
+# Created by. Seob
+
+postgresql:
+  auth:
+    username: db_user
+    database: event_intelligence
+    existingSecret: eip-postgresql-auth
+    secretKeys:
+      adminPasswordKey: postgres-password
+      userPasswordKey: password
+
+  image:
+    registry: docker.io
+    repository: bitnamilegacy/postgresql
+    tag: 17.6.0-debian-12-r4
+
+  # Creating PVC for my PostgreSQL
+  primary:
+    persistence:
+      enabled: true
+      size: 2Gi
+      storageClass: ebs-gp3
+
+    extraVolumes:
+      - name: schema
+        configMap:
+          name: postgres-schema
+
+    extraVolumeMounts:
+      - name: schema
+        mountPath: /docker-entrypoint-initdb.d

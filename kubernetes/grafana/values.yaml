@@ -1,0 +1,43 @@
+# Created by. Seob
+
+grafana:
+  adminUser: admin
+
+  persistence:
+    enabled: true
+
+    size: 2Gi
+
+  service:
+    type: ClusterIP
+
+  ingress:
+    enabled: false
+
+  initChownData:
+    enabled: false
+
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+
+      datasources:
+        - name: Prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090
+          isDefault: true
+
+        - name: PostgreSQL
+          type: postgres
+          url: postgresql.collector.svc.cluster.local:5432
+          database: event_intelligence
+          user: db_user
+
+          secureJsonData:
+            password: db_password
+
+          jsonData:
+            sslmode: disable
+            postgresVersion: 1500
+            timescaledb: false
