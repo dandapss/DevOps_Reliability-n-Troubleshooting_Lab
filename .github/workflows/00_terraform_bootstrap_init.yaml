@@ -51,31 +51,59 @@ jobs:
         shell: bash
         env:
           BUCKET: seob-bucket
+          STATE_KEY: backend.tfstate
         run: |
           python3 - <<'PY'
           import boto3
           import sys
+          import os
           from botocore.exceptions import ClientError
 
           bucket = os.environ["BUCKET"]
+          state_key = os.environ["STATE_KEY"]
+          github_env = os.environ["GITHUB_ENV"]
           s3 = boto3.client("s3")
 
           try:
             s3.head_bucket(Bucket=bucket)
-            print(f"[INFO] Backend bucket '{bucket}' already exists")
+            print(f"[INFO] Bucket '{bucket}' exists, let's check the state file")
+          except ClientError as e:
+            status = e.response["ResponseMetadata"]["HTTPStatusCode"]
+            if status == 404:
+              print("[INFO] Bucket does not exist")
+              sys.exit(0)
+            elif status == 403:
+              print(f"[ERROR] Access denied to the Bucket: '{bucket}'.")
+              sys.exit(1)
+            else:
+              print(f"[ERROR] Unexpected status: {status}.")
+              sys.exit(1)
+
+          try:
+            s3.head_object(Bucket=bucket, Key=state_key)
+            print(f"[INFO] Backend bucket '{bucket}' and status file '{state_key}' already exist")
             sys.exit(1)
           except ClientError as e:
             status = e.response["ResponseMetadata"]["HTTPStatusCode"]
             if status == 404:
-              print(f"[INFO] Backend bucket '{bucket}' deos not exist. Proceeding")
+              print("[INFO] State file does not exist")
+              with open(github_env, "a") as f:
+                f.write("BOOTSTRAP_STATE=partial\n")
+              sys.exit(0)
             elif status == 403:
-              print(f"[ERROR] Access denied to bucket '{bucket}'.")
+              print(f"[ERROR] Access denied to state file: '{state_key}'.")
               sys.exit(1)
             else:
-              print(f"[ERROR] Unexpected HTTP status: {status}.")
+              print(f"[ERROR] Unexpected status: '{status}'.")
+              print(f"[ERROR] Unexpected status while checking the object: '{state_key}'.")
               sys.exit(1)
         PY
-        
+
+      - name: Import existing bucket resource into local state
+        if: env.BOOTSTRAP_STATE == 'partial'
+        run: |
+          terraform -chdir="$BOOTSTRAP_DIR" import 
+
       - name: Prepare local bootstrap directory
         shell: bash
         run: |
@@ -93,6 +121,14 @@ jobs:
 
       - name: Initialize without an S3 backend
         run: terraform -chdir="$BOOTSTRAP_DIR" init -backend=false -input=false
+
+      - name: Import existing bucket resource into local state
+        if: env.BOOTSTRAP_STATE == 'partial'
+        run: |
+          terraform -chdir="$BOOTSTRAP_DIR" import aws_s3_bucket.seob_s3 seob-bucket || true
+          terraform -chdir="$BOOTSTRAP_DIR" import aws_s3_bucket_versioning.seob_s3_versioning seob-bucket || true
+          terraform -chdir="$BOOTSTRAP_DIR" import aws_s3_bucket_server_side_encryption_configuration.seob_s3_encrypt seob-bucket || true
+          terraform -chdir="$BOOTSTRAP_DIR" import aws_s3_bucket_public_access_block.seob_s3_public_block seob-bucket || true
 
       - name: Terraform validate
         run: terraform -chdir="$BOOTSTRAP_DIR" validate
