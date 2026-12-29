@@ -1,3 +1,12 @@
+//Starting 28th December, by Seob.
+
+Reliability & Troubleshooting
+
+To learn deep and strong knowledge of each part, I decided to add more reliability on [Previous Project](https://github.com/dandapss/DevOps_Event_Intelligence_Platform).
+Troubleshooting on the environment will also be added within the process.
+
+
+---
 # Event Intelligence Platform
 
 A DevOps lab running K3s on AWS EC2. Python scripts collect stock prices and news on a schedule and save them to PostgreSQL.
